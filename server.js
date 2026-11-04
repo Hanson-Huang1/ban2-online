@@ -116,7 +116,8 @@ function checkSweep(players, player, cards, ts, allTrump) {
 function initRoom(room) {
   const prevState = room.state;
   const prevDealer = prevState ? prevState.dealer : -1;
-  const prevPendingSupply = prevState ? prevState.pendingSupply : null;
+  // 如果上一局是翻底无主（flipNoTrump）导致的重开，则清空上供
+  const prevPendingSupply = (prevState && prevState.phase !== 'flipNoTrump') ? prevState.pendingSupply : null;
 
   room.state = {
     deck: shuffle(createDeck()),
