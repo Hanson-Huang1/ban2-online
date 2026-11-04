@@ -165,10 +165,21 @@ function initRoom(room) {
 function broadcastState(roomId) {
   const room = rooms[roomId];
   if (!room || !room.state) return;
+  
+  // 广播最新观战人数
+  const spCount = room.spectators ? room.spectators.length : 0;
+  io.to(roomId).emit('spectatorUpdate', { count: spCount });
+
   room.players.forEach((p, idx) => {
     const s = io.sockets.sockets.get(p.socketId);
-       if (s) s.emit('stateUpdate', { state: room.state, yourIndex: idx, roomId, nicknames: room.nicknames });
+    if (s) s.emit('stateUpdate', { state: room.state, yourIndex: idx, roomId, nicknames: room.nicknames });
   });
+  if (room.spectators) {
+    room.spectators.forEach(sp => {
+      const s = io.sockets.sockets.get(sp.socketId);
+      if (s) s.emit('stateUpdate', { state: room.state, yourIndex: sp.watchingIndex, roomId, nicknames: room.nicknames, spectating: true });
+    });
+  }
 }
 
 // ---------- 游戏逻辑 ----------
@@ -851,12 +862,14 @@ function finishBottomReveal(room) {
 
 // ---------- Socket.IO ----------
 io.on('connection', (socket) => {
-    socket.on('createRoom', ({ nickname } = {}) => {
+    socket.on('createRoom', ({ nickname, allowSpectate } = {}) => {
     const id = Math.random().toString(36).substring(2, 6).toUpperCase();
     const token = Math.random().toString(36).substring(2, 12);
     const clean = (nickname || '').toString().trim().substring(0, 8);
+    // 默认允许观战
+    const canSpectate = allowSpectate !== false;
     rooms[id] = { id, players: [], state: null, pendingBottomIndices: null,
-      nicknames: [clean, '', '', ''] };
+      nicknames: [clean, '', '', ''], spectators: [], allowSpectate: canSpectate };
     rooms[id].players.push({ socketId: socket.id, token });
     initRoom(rooms[id]);
     socket.join(id);
@@ -891,9 +904,16 @@ io.on('connection', (socket) => {
     // 需求2：判断重连
     const isReconnect = room.players.length === 4 && room.players.some(p => !p.socketId);
 
-    let idx = room.players.findIndex(p => !p.socketId);
+     let idx = room.players.findIndex(p => !p.socketId);
     if (idx === -1 && room.players.length < 4) idx = room.players.length;
-    if (idx === -1) { socket.emit('err', '房间已满'); return; }
+    if (idx === -1) {
+      if (room.allowSpectate === false) {
+        socket.emit('err', '房间已满，且房主未开启观战');
+      } else {
+        socket.emit('roomFull', { roomId, nicknames: room.nicknames });
+      }
+      return;
+    }
 
     const token = Math.random().toString(36).substring(2, 12);
     if (idx >= room.players.length) {
@@ -1107,8 +1127,38 @@ io.on('connection', (socket) => {
     }
   });
 
+socket.on('spectate', ({ roomId, targetIndex }) => {
+    const room = rooms[roomId];
+    if (!room) { socket.emit('err', '房间不存在'); return; }
+    if (room.allowSpectate === false) { socket.emit('err', '该房间未开启观战'); return; }
+    if (targetIndex < 0 || targetIndex > 3) return;
+    if (!room.spectators) room.spectators = [];
+    // 移除旧观战记录
+    const ex = room.spectators.findIndex(s => s.socketId === socket.id);
+    if (ex >= 0) room.spectators.splice(ex, 1);
+    // 加入新的观战记录
+    room.spectators.push({ socketId: socket.id, watchingIndex: targetIndex });
+    socket.join(roomId);
+    socket.emit('spectating', { roomId, targetIndex, nicknames: room.nicknames });
+    if (room.state) {
+      socket.emit('stateUpdate', { state: room.state, yourIndex: targetIndex, roomId, nicknames: room.nicknames, spectating: true });
+    }
+    // 广播观战人数
+    io.to(roomId).emit('spectatorUpdate', { count: room.spectators.length });
+  });
 
    socket.on('disconnect', () => {
+    // 移除观战记录
+    for (const id in rooms) {
+      const room = rooms[id];
+      if (room.spectators) {
+        const spIdx = room.spectators.findIndex(s => s.socketId === socket.id);
+        if (spIdx >= 0) {
+          room.spectators.splice(spIdx, 1);
+          io.to(id).emit('spectatorUpdate', { count: room.spectators.length });
+        }
+      }
+    }
     for (const id in rooms) {
       const room = rooms[id];
       const player = room.players.find(x => x.socketId === socket.id);

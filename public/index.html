@@ -236,6 +236,9 @@
 <div class="lobby" id="lobby">
   <input id="nicknameInput" placeholder="昵称（可留空）" maxlength="8">
   <input id="roomInput" placeholder="房间号" maxlength="4">
+  <div style="font-size: 14px; color: #ddd; margin-bottom: 10px;">
+    <label><input type="checkbox" id="allowSpectateInput" checked style="width:auto; display:inline; margin:0 4px 0 0; vertical-align:middle;"> 允许观战</label>
+  </div>
   <button onclick="joinRoom()">加入房间</button>
   <button onclick="createRoom()">创建房间</button>
 </div>
@@ -243,6 +246,7 @@
 <div class="waiting" id="waiting" style="display:none">
   <div>等待玩家加入... <span id="waitCount">1</span>/4</div>
   <div style="font-size:14px;color:#aaa;">房间号：<span id="waitRoomId"></span></div>
+  <div id="spectatorInfo" style="font-size:12px;color:#f1c40f;margin-top:4px;"></div>
   <div id="waitPlayers" style="margin-top:20px;"></div>
 </div>
 
@@ -251,6 +255,7 @@
     <span>你：<span id="myIdxLabel">?</span></span>
     <span class="trump">主牌：<span id="trumpLabel">-</span></span>
     <span class="vice">副家：<span id="viceLabel">0</span></span>
+    <span id="gameSpectatorInfo" style="color:#f1c40f; font-size:12px; margin-left:6px;"></span>
   </div>
 
   <div class="table-area">
@@ -330,6 +335,7 @@ let returnDealerSel = new Set();
 let returnPartnerSel = new Set();
 let nicknames = ['', '', '', ''];
 let waitOccupied = [false, false, false, false];
+let isSpectating = false;
 
 function renderWaitPlayers() {
   const el = document.getElementById('waitPlayers');
@@ -390,7 +396,8 @@ function send(type, params) {
 function createRoom() {
   if (!socket) initSocket();
   const nickname = document.getElementById('nicknameInput').value.trim().substring(0, 8);
-  socket.emit('createRoom', { nickname });
+  const allowSpectate = document.getElementById('allowSpectateInput').checked;
+  socket.emit('createRoom', { nickname, allowSpectate });
 }
 function joinRoom() {
   const id = document.getElementById('roomInput').value.trim().toUpperCase();
@@ -453,6 +460,41 @@ function initSocket() {
     // 具体显示等待还是游戏，等 roomUpdate / stateUpdate 决定
   });
 
+socket.on('roomFull', ({ roomId: id, nicknames: nk }) => {
+    if (nk) nicknames = nk;
+    const ok = confirm('房间已满，是否进入观战？');
+    if (!ok) return;
+    // 弹出选择观战对象
+    let msg = '请选择以谁的身份观战（输入 1-4）：\n';
+    for (let i = 0; i < 4; i++) {
+      const name = nk && nk[i] ? `${i + 1}-${nk[i]}` : `玩家${i + 1}`;
+      msg += `${i + 1}. ${name}\n`;
+    }
+    const choice = prompt(msg, '1');
+    if (!choice) return;
+    const ti = parseInt(choice) - 1;
+    if (isNaN(ti) || ti < 0 || ti > 3) { alert('无效选择'); return; }
+    socket.emit('spectate', { roomId: id, targetIndex: ti });
+  });
+
+  socket.on('spectating', ({ roomId: id, targetIndex, nicknames: nk }) => {
+    roomId = id;
+    myIndex = targetIndex;
+    isSpectating = true;
+    if (nk) nicknames = nk;
+    document.getElementById('lobby').style.display = 'none';
+    document.getElementById('waiting').style.display = 'none';
+    document.getElementById('game').style.display = 'block';
+  });
+
+  socket.on('spectatorUpdate', ({ count }) => {
+    const waitEl = document.getElementById('spectatorInfo');
+    if (waitEl) waitEl.textContent = count > 0 ? `${count} 人观战中` : '';
+    
+    const gameEl = document.getElementById('gameSpectatorInfo');
+    if (gameEl) gameEl.textContent = count > 0 ? `👁 ${count} 人观战` : '';
+  });
+
      socket.on('roomUpdate', ({ count, nicknames: nk, occupied }) => {
     if (nk) nicknames = nk;
     if (occupied) waitOccupied = occupied;
@@ -488,8 +530,9 @@ function initSocket() {
   let lastPhase = '';
   let lastCurrentPlayer = -1;
   let lastTrickLen = 0;
-  socket.on('stateUpdate', ({ state: s, yourIndex, nicknames: nk }) => {
+   socket.on('stateUpdate', ({ state: s, yourIndex, nicknames: nk, spectating }) => {
     if (nk) nicknames = nk;
+    if (spectating) isSpectating = true;
            if (s.phase !== lastPhase ||
         s.currentPlayer !== lastCurrentPlayer ||
         (s.currentTrick ? s.currentTrick.length : 0) !== lastTrickLen) {
@@ -601,7 +644,8 @@ function fillSeat(position, playerIdx, s) {
 
   // 需求3：换位窗口内，点击别人座位可申请换位
   const seatEl = document.getElementById('seat' + suffix);
-  const swapOk = s.phase === 'dealing'
+  const swapOk = !isSpectating
+              && s.phase === 'dealing'
               && s.trumpSuit === null
               && s.declareBy === -1
               && s.dealtCounts && s.dealtCounts.every(c => c === 0)
@@ -760,9 +804,10 @@ function render() {
   const handEl = document.getElementById('hand');
   let hh = '';
   const myHand = s.players[myIndex] || [];
-   for (let i = 0; i < myHand.length; i++) {
+    for (let i = 0; i < myHand.length; i++) {
     const c = myHand[i];
     let sel = false, clickable = false, onclick = '';
+    if (isSpectating) { clickable = false; }
     if (s.phase === 'bottom' && myIndex === s.dealer) {
       sel = selCards.has(i); clickable = true; onclick = `toggleSel(${i})`;
     } else if (s.phase === 'supplySelect' && myIndex === s.supplyFrom) {
@@ -789,11 +834,16 @@ function render() {
   }
   handEl.innerHTML = hh;
 
-  // 操作按钮
+    // 操作按钮
   const actEl = document.getElementById('actions');
   const sideEl = document.getElementById('sideActions');
   let ah = '';
   let sideAh = '';
+  if (isSpectating) {
+    actEl.innerHTML = `<span style="color:#f1c40f;">观战中：${getNick(myIndex)}</span>`;
+    sideEl.innerHTML = '';
+    return;
+  }
   const viceTeam = s.dealer >= 0 ? 1 - (s.dealer % 2) : -1;
   const surrenderPhases = ['flipBottom', 'flipReveal', 'bottom', 'supplyConfirm', 'supplyDistribute', 'supplyReturn'];
   const canSurrender = s.dealer >= 0 && myIndex % 2 === viceTeam && !s.surrenderVotes[myIndex] &&
