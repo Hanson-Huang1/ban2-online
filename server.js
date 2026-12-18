@@ -97,18 +97,20 @@ function checkSweep(players, player, cards, ts, allTrump) {
   let min = cards[0];
   if (allTrump) {
     for (const c of cards) if (getTrumpRank(c, ts) < getTrumpRank(min, ts)) min = c;
-    // 检查所有玩家（包括甩牌者自己）
+    // 检查所有玩家（包括甩牌者自己），但跳过本次甩出的牌
     for (let p = 0; p < 4; p++) {
       for (const c of players[p]) {
+        if (cards.includes(c)) continue;
         if (isTrump(c, ts) && getTrumpRank(c, ts) > getTrumpRank(min, ts)) return false;
       }
     }
   } else {
     const suit = cards[0].suit;
     for (const c of cards) if (RANKS.indexOf(c.rank) < RANKS.indexOf(min.rank)) min = c;
-    // 检查所有玩家（包括甩牌者自己）
+    // 检查所有玩家（包括甩牌者自己），但跳过本次甩出的牌
     for (let p = 0; p < 4; p++) {
       for (const c of players[p]) {
+        if (cards.includes(c)) continue;
         if (c.suit === suit && !isTrump(c, ts) && RANKS.indexOf(c.rank) > RANKS.indexOf(min.rank)) return false;
       }
     }
@@ -758,25 +760,23 @@ function playSweepFollow(room, indices) {
   const cards = indices.map(i => s.players[p][i]);
   const sw = s.sweepInfo;
 
-  if (sw.isTrump) {
-    // 甩主牌：手里有几张主牌，就必须至少出几张主牌（不足 need 的部分用副牌补）
-    const handTrump = s.players[p].filter(c => isTrump(c, s.trumpSuit));
-    const selTrump = cards.filter(c => isTrump(c, s.trumpSuit));
-    const mustTrump = Math.min(handTrump.length, need);
-    if (selTrump.length < mustTrump) {
-      io.to(room.id).emit('msg', `有主牌必须优先出主牌（至少出 ${mustTrump} 张）`);
-      return;
-    }
-  } else {
-    // 甩副牌：手里有几张该花色，就必须至少出几张该花色
-    const handSuit = s.players[p].filter(c => c.suit === sw.suit && !isTrump(c, s.trumpSuit));
-    const selSuit = cards.filter(c => c.suit === sw.suit && !isTrump(c, s.trumpSuit));
-    const mustSuit = Math.min(handSuit.length, need);
-    if (selSuit.length < mustSuit) {
-      io.to(room.id).emit('msg', `必须优先出 ${mustSuit} 张${sw.suit}`);
-      return;
-    }
+if (sw.isTrump) {
+  const handTrump = s.players[p].filter(c => isTrump(c, s.trumpSuit));
+  const selTrump = cards.filter(c => isTrump(c, s.trumpSuit));
+  const mustTrump = Math.min(handTrump.length, need);
+  if (selTrump.length < mustTrump) {
+    io.to(room.id).emit('msg', '有主牌必须优先出主牌');
+    return;
   }
+} else {
+  const handSuit = s.players[p].filter(c => c.suit === sw.suit && !isTrump(c, s.trumpSuit));
+  const selSuit = cards.filter(c => c.suit === sw.suit && !isTrump(c, s.trumpSuit));
+  const mustSuit = Math.min(handSuit.length, need);
+  if (selSuit.length < mustSuit) {
+    io.to(room.id).emit('msg', `必须优先出${sw.suit}`);
+    return;
+  }
+}
 
   const sorted = [...indices].sort((a, b) => b - a);
   for (const i of sorted) s.players[p].splice(i, 1);
