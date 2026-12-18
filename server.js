@@ -92,21 +92,25 @@ function getNick(room, p) {
   const nk = (room.nicknames && room.nicknames[p]) || '';
   return nk ? `${p + 1}-${nk}` : `${p + 1}`;
 }
-function checkSweep(players, player, cards, ts, allTrump) {
 
+function checkSweep(players, player, cards, ts, allTrump) {
   let min = cards[0];
   if (allTrump) {
     for (const c of cards) if (getTrumpRank(c, ts) < getTrumpRank(min, ts)) min = c;
+    // 检查所有玩家（包括甩牌者自己）
     for (let p = 0; p < 4; p++) {
-      if (p === player) continue;
-      for (const c of players[p]) if (isTrump(c, ts) && getTrumpRank(c, ts) > getTrumpRank(min, ts)) return false;
+      for (const c of players[p]) {
+        if (isTrump(c, ts) && getTrumpRank(c, ts) > getTrumpRank(min, ts)) return false;
+      }
     }
   } else {
     const suit = cards[0].suit;
     for (const c of cards) if (RANKS.indexOf(c.rank) < RANKS.indexOf(min.rank)) min = c;
+    // 检查所有玩家（包括甩牌者自己）
     for (let p = 0; p < 4; p++) {
-      if (p === player) continue;
-      for (const c of players[p]) if (c.suit === suit && !isTrump(c, ts) && RANKS.indexOf(c.rank) > RANKS.indexOf(min.rank)) return false;
+      for (const c of players[p]) {
+        if (c.suit === suit && !isTrump(c, ts) && RANKS.indexOf(c.rank) > RANKS.indexOf(min.rank)) return false;
+      }
     }
   }
   return true;
@@ -525,18 +529,28 @@ function checkSupplyDecisions(room) {
   const s = room.state;
   if (s.phase !== 'supplyReturn') return;
 
-  const dealerFinal = s.returnDealerCount === 0 ? 'submitted' : s.returnDealerState;
-  const partnerFinal = s.returnPartnerCount === 0 ? 'submitted' : s.returnPartnerState;
+  const dealerHas = s.returnDealerCount > 0;
+  const partnerHas = s.returnPartnerCount > 0;
 
-  const bothRefused = dealerFinal === 'refused' && partnerFinal === 'refused';
-  const bothSubmitted = dealerFinal === 'submitted' && partnerFinal === 'submitted';
+  // 只考虑“收到进牌”的玩家
+  const dealerFinal = !dealerHas ? 'none' : s.returnDealerState;
+  const partnerFinal = !partnerHas ? 'none' : s.returnPartnerState;
 
-  if (bothRefused) {
-    io.to(room.id).emit('msg', '双方都放弃进牌，全部上供牌退回');
+  const receivers = [];
+  if (dealerHas) receivers.push(dealerFinal);
+  if (partnerHas) receivers.push(partnerFinal);
+
+  // 收到进牌的玩家全部拒绝 → 退回
+  const allRefused = receivers.length > 0 && receivers.every(r => r === 'refused');
+  // 收到进牌的玩家全部提交 → 执行还牌
+  const allSubmitted = receivers.length > 0 && receivers.every(r => r === 'submitted');
+
+  if (allRefused) {
+    io.to(room.id).emit('msg', '收到进牌的玩家都放弃进牌，全部上供牌退回');
     returnAllSupply(room);
     return;
   }
-  if (bothSubmitted) {
+  if (allSubmitted) {
     executeReturn(room);
     return;
   }
